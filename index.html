@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>內點法求解器 Interior-Point Lab — 原始–對偶與中央路徑</title>
+<style>
+:root{--bg:#0a1410;--panel:#10201a;--panel2:#0d1a15;--ink:#e6f5ec;--mut:#93b8a4;--acc:#34d399;--acc2:#fbbf24;--ok:#34d399;--bad:#fb7185;--warn:#fbbf24;--line:#1f4033}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;background:radial-gradient(1000px 500px at 85% -10%,#13402c,transparent),var(--bg);color:var(--ink);line-height:1.55}
+header{padding:22px 16px 6px;max-width:1080px;margin:auto}
+h1{margin:0;font-size:clamp(1.5rem,4.5vw,2.3rem)}
+h1 .en{color:var(--acc);font-size:.62em;display:block;letter-spacing:.14em;text-transform:uppercase}
+.sub{color:var(--mut);max-width:800px}
+main{max-width:1080px;margin:auto;padding:12px 16px 30px;display:grid;gap:14px}
+.card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:14px;padding:16px}
+.card h2{margin:0 0 10px;font-size:1.05rem;color:var(--acc)}
+.grid{display:grid;gap:14px}
+@media(min-width:860px){.grid2{grid-template-columns:1fr 1fr}}
+label{display:block;font-size:.86rem;color:var(--mut);margin:10px 0 3px}
+label b{color:var(--ink);float:right}
+select,input[type=text],textarea{width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:#08130e;color:var(--ink);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9rem}
+textarea{min-height:74px;resize:vertical}
+input[type=range]{width:100%;accent-color:var(--acc)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
+button{padding:9px 14px;border-radius:999px;border:1px solid var(--line);background:#143327;color:var(--ink);cursor:pointer;font-size:.92rem}
+button.primary{background:var(--acc);color:#04231a;border-color:transparent;font-weight:700}
+button:hover{filter:brightness(1.18)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
+.stat{background:#08130e;border:1px solid var(--line);border-radius:10px;padding:10px}
+.stat .k{font-size:.75rem;color:var(--mut)}
+.stat .v{font-size:1.15rem;font-weight:700;font-variant-numeric:tabular-nums;word-break:break-word}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.84rem;font-variant-numeric:tabular-nums}
+th,td{padding:4px 7px;border-bottom:1px solid var(--line);text-align:right}
+th{color:var(--mut)}
+tr.cur td{background:rgba(251,191,36,.14)}
+canvas{width:100%;height:auto;display:block;background:#08130e;border:1px solid var(--line);border-radius:10px}
+.note{color:var(--mut);font-size:.88rem}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+code{background:#08130e;padding:1px 5px;border-radius:5px;color:var(--acc2)}
+footer{max-width:1080px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:.82rem}
+details summary{cursor:pointer;color:var(--acc)}
+.err{color:var(--bad);font-size:.88rem;min-height:1.2em}
+</style>
+</head>
+<body>
+<header>
+<h1><span class="en">Interior-Point Lab</span>內點法求解器</h1>
+<p class="sub">原始–對偶內點法（primal–dual interior point）解 LP 與 QP：每步解 KKT 系統的牛頓方向，沿中央路徑（central path）逼近最佳解。LP 用正規方程式 <code>ADAᵀ</code> + Cholesky 分解，QP 用增廣 KKT 系統；障壁參數 μ 以 Mehrotra 預測–校正自適應更新。</p>
+</header>
+<main>
+<section class="card">
+<h2>① 問題設定</h2>
+<div class="grid grid2">
+<div>
+<label>範例</label>
+<select id="inPreset"></select>
+<p class="note" id="presetNote"></p>
+<label>障壁參數策略</label>
+<select id="inMethod">
+<option value="mehrotra">Mehrotra 預測–校正（σ 自適應）</option>
+<option value="fixed">固定 σ = 0.1（短步中心化）</option>
+</select>
+<label>步長安全係數 η <b id="vEta"></b></label>
+<input type="range" id="inEta" min="0.90" max="0.999" step="0.001" value="0.99">
+<label>收斂容差</label>
+<select id="inTol"><option value="1e-6">1e-6</option><option value="1e-8" selected>1e-8</option><option value="1e-10">1e-10</option></select>
+</div>
+<div>
+<label>自訂 LP（標準型 min cᵀx, Ax=b, x≥0）— A 矩陣（每行一列）</label>
+<textarea id="inA" spellcheck="false"></textarea>
+<label>b 向量</label>
+<input type="text" id="inB">
+<label>c 向量</label>
+<input type="text" id="inC">
+<div class="err" id="parseErr"></div>
+<p class="note">選「自訂 LP」範例時使用左側欄位；其餘範例忽略此區。QP 範例含二次項 Q，無法以此區編輯。</p>
+</div>
+</div>
+<div class="btns">
+<button class="primary" id="btnSolve">求解</button>
+<button id="btnPrev">◀ 上一步</button>
+<button id="btnNext">下一步 ▶</button>
+<button id="btnPlay">播放迭代</button>
+<input type="range" id="inStep" min="0" max="0" value="0" style="flex:1">
+<span class="note" id="stepLabel"></span>
+</div>
+</section>
+
+<section class="card">
+<h2>② 結果</h2>
+<div class="stats">
+<div class="stat"><div class="k">狀態</div><div class="v" id="stStatus">—</div></div>
+<div class="stat"><div class="k">最佳目標值</div><div class="v" id="stObj">—</div></div>
+<div class="stat"><div class="k">最佳解 x</div><div class="v" id="stX">—</div></div>
+<div class="stat"><div class="k">迭代次數</div><div class="v" id="stIter">—</div></div>
+<div class="stat"><div class="k">最終 μ</div><div class="v" id="stMu">—</div></div>
+<div class="stat"><div class="k">對偶間隙 xᵀs</div><div class="v" id="stGap">—</div></div>
+</div>
+<p class="note" id="compareNote"></p>
+</section>
+
+<div class="grid grid2">
+<section class="card">
+<h2>③ 中央路徑與迭代軌跡（2D 投影）</h2>
+<canvas id="cvPath" width="520" height="420"></canvas>
+<p class="note" id="pathNote">黃色曲線為中央路徑（對一系列 μ 解中心化方程 XSe = μe 追蹤而得），綠點為實際迭代點。μ → 0 時路徑收斂到最佳解；內點法不沿邊界走，而是從內部逼近。</p>
+</section>
+<section class="card">
+<h2>④ μ 與殘差收斂（log 尺度）</h2>
+<canvas id="cvMu" width="520" height="300"></canvas>
+<p class="note">Mehrotra 預測–校正通常每步把 μ 壓低一個數量級以上；切換固定 σ 策略比較迭代次數。殘差 ‖Ax−b‖、‖Aᵀy+s−c‖ 同步趨近 0（不可行起始法）。</p>
+<div class="scroll"><table id="iterTable"></table></div>
+</section>
+</div>
+
+<section class="card">
+<h2>原理筆記</h2>
+<details open><summary>KKT 條件與牛頓步</summary>
+<p class="note">LP 標準型 min cᵀx, Ax=b, x≥0 的 KKT：Ax=b、Aᵀy+s=c、x,s≥0、xᵢsᵢ=0。內點法把互補條件放鬆為 xᵢsᵢ=μ（μ&gt;0），對非線性方程組做牛頓迭代；消去 dx、ds 後得到正規方程式 (ADAᵀ)Δy = 右端，其中 D=diag(x/s)，以 Cholesky 分解求解。QP 則保留增廣系統 [[Q+diag(s/x), −Aᵀ],[A, 0]]。本站兩條路徑皆完整實作。</p></details>
+<details><summary>Mehrotra 預測–校正與 σ 更新</summary>
+<p class="note">先做仿射步（目標 μ=0）試探能走多遠，得 μ<sub>aff</sub>；令 σ=(μ<sub>aff</sub>/μ)³：仿射步越成功 σ 越小、越積極降 μ；校正步再加入二階修正項 Δx<sub>aff</sub>Δs<sub>aff</sub> 補償線性化誤差。步長取 fraction-to-the-boundary 乘安全係數 η，確保 x,s 恆正。</p></details>
+<details><summary>中央路徑</summary>
+<p class="note">對每個 μ&gt;0，方程組 Ax=b、Aᵀy+s=c、XSe=μe 的解構成中央路徑；μ→0 時收斂到最佳解（在嚴格互補下）。圖中黃線以熱啟動逐 μ 做中心化牛頓步實際追蹤，非示意曲線；迭代點則在路徑附近跳躍前進。</p></details>
+</section>
+</main>
+<footer>
+<p><b>免責聲明：</b>本站為非營利教育用途之教學模型，範例為教科書問題與範例資料（含投資組合範例，非投資建議）；求解器為教學實作，未做正式求解器的數值穩健性處理（如尺度化、退化處理），不適用於正式決策。</p>
+</footer>
+
+<script>
+"use strict";
+/* ============ 線性代數基礎 ============ */
+function linSolve(M,v){
+  const n=v.length,a=M.map((r,i)=>r.concat(v[i]));
+  for(let c=0;c<n;c++){
+    let p=c;for(let r=c+1;r<n;r++)if(Math.abs(a[r][c])>Math.abs(a[p][c]))p=r;
+    if(Math.abs(a[p][c])<1e-14)throw new Error("奇異矩陣");
+    const t=a[c];a[c]=a[p];a[p]=t;
+    for(let r=0;r<n;r++){if(r===c)continue;const f=a[r][c]/a[c][c];if(f!==0)for(let k=c;k<=n;k++)a[r][k]-=f*a[c][k];}
+  }
+  return a.map((r,i)=>r[n]/r[i]);
+}
+function choleskySolve(M,v){
+  const n=v.length,L=Array.from({length:n},()=>new Array(n).fill(0));
+  for(let i=0;i<n;i++)for(let j=0;j<=i;j++){
+    let s=M[i][j];for(let k=0;k<j;k++)s-=L[i][k]*L[j][k];
+    if(i===j){if(s<=0)throw new Error("非正定");L[i][j]=Math.sqrt(s);}
+    else L[i][j]=s/L[j][j];
+  }
+  const y=new Array(n).fill(0),x=new Array(n).fill(0);
+  for(let i=0;i<n;i++){let s=v[i];for(let k=0;k<i;k++)s-=L[i][k]*y[k];y[i]=s/L[i][i];}
+  for(let i=n-1;i>=0;i--){let s=y[i];for(let k=i+1;k<n;k++)s-=L[k][i]*x[k];x[i]=s/L[i][i];}
+  return x;
+}
+const dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0);
+const normInf=a=>a.reduce((s,v)=>Math.max(s,Math.abs(v)),0);
+function matVec(A,x){return A.map(row=>dot(row,x));}
+function matTVec(A,y){const n=A[0]?A[0].length:0,out=new Array(n).fill(0);A.forEach((row,i)=>row.forEach((v,j)=>out[j]+=v*y[i]));return out;}
+function fractionToBoundary(v,dv){
+  let alpha=1;
+  for(let i=0;i<v.length;i++)if(dv[i]<0)alpha=Math.min(alpha,-v[i]/dv[i]);
+  return alpha;
+}
+/* Mehrotra 初始點啟發式 */
+function initialPoint(A,b,c){
+  const m=A.length,n=c.length;
+  const AAT=A.map(ri=>A.map(rj=>dot(ri,rj)));
+  let x,y,s;
+  try{
+    const lam=choleskySolve(AAT,b);x=matTVec(A,lam);
+    y=choleskySolve(AAT,matVec(A,c));
+    const ATy=matTVec(A,y);s=c.map((v,i)=>v-ATy[i]);
+  }catch(e){x=new Array(n).fill(1);y=new Array(m).fill(0);s=new Array(n).fill(1);}
+  const dx=Math.max(-1.5*Math.min(...x),0),ds=Math.max(-1.5*Math.min(...s),0);
+  x=x.map(v=>v+dx);s=s.map(v=>v+ds);
+  const xs=dot(x,s),sumS=s.reduce((a,v)=>a+v,0),sumX=x.reduce((a,v)=>a+v,0);
+  if(sumS>0&&sumX>0){x=x.map(v=>v+0.5*xs/sumS);s=s.map(v=>v+0.5*xs/sumX);}
+  /* c=0 等退化情形 s 可能全零，墊一個正下限避免除以零 */
+  x=x.map(v=>Math.max(v,1e-4));s=s.map(v=>Math.max(v,1e-4));
+  return {x,y,s};
+}
+/* LP 牛頓步：正規方程式 ADAᵀ（Cholesky，失敗退回一般消去+抖動） */
+function lpNewton(A,b,c,x,y,s,targetMu,corr){
+  const m=A.length,n=c.length;
+  const Ax=matVec(A,x),rb=b.map((v,i)=>v-Ax[i]);
+  const ATy=matTVec(A,y),rc=c.map((v,i)=>v-ATy[i]-s[i]);
+  const rhs3=x.map((xi,i)=>-xi*s[i]+targetMu-(corr?corr[i]:0));
+  const D=x.map((xi,i)=>xi/s[i]);
+  const M=Array.from({length:m},(_,i)=>Array.from({length:m},(_,j)=>{
+    let sum=0;for(let k=0;k<n;k++)sum+=A[i][k]*D[k]*A[j][k];return sum;}));
+  const t1=rhs3.map((v,i)=>v/s[i]),t2=D.map((v,i)=>v*rc[i]);
+  const At1=matVec(A,t1),At2=matVec(A,t2);
+  const rhs=rb.map((v,i)=>v-At1[i]+At2[i]);
+  let dy;
+  try{dy=choleskySolve(M,rhs);}
+  catch(e){const Mj=M.map((r,i)=>r.map((v,j)=>v+(i===j?1e-10:0)));dy=linSolve(Mj,rhs);}
+  const ATdy=matTVec(A,dy);
+  const ds=rc.map((v,i)=>v-ATdy[i]);
+  const dx=x.map((xi,i)=>(rhs3[i]-xi*ds[i])/s[i]);
+  return {dx,dy,ds,rb,rc};
+}
+/* QP 牛頓步：增廣 KKT [[Q+diag(s/x),-Aᵀ],[A,0]] */
+function qpNewton(Q,c,A,b,x,y,s,targetMu,corr){
+  const n=c.length,m=A.length;
+  const Qx=matVec(Q,x),ATy=m?matTVec(A,y):new Array(n).fill(0);
+  const rd=Qx.map((v,i)=>v+c[i]-ATy[i]-s[i]);
+  const Ax=m?matVec(A,x):[],rb=b.map((v,i)=>v-Ax[i]);
+  const rhs3=x.map((xi,i)=>-xi*s[i]+targetMu-(corr?corr[i]:0));
+  const size=n+m;
+  const M=Array.from({length:size},()=>new Array(size).fill(0));
+  for(let i=0;i<n;i++){for(let j=0;j<n;j++)M[i][j]=Q[i][j];M[i][i]+=s[i]/x[i];
+    for(let j=0;j<m;j++)M[i][n+j]=-A[j][i];}
+  for(let i=0;i<m;i++)for(let j=0;j<n;j++)M[n+i][j]=A[i][j];
+  const rhs=rd.map((v,i)=>-v+rhs3[i]/x[i]).concat(rb);
+  const sol=linSolve(M,rhs);
+  const dx=sol.slice(0,n),dy=sol.slice(n);
+  const ds=x.map((xi,i)=>(rhs3[i]-s[i]*dx[i])/xi);
+  const rc=rd.map(v=>-v);
+  return {dx,dy,ds,rb,rc};
+}
+/* 通用原始–對偶迭代（Mehrotra 或固定 σ） */
+function interiorPoint(kind,prob,opts){
+  opts=opts||{};
+  const tol=opts.tol||1e-8,maxIter=opts.maxIter||100;
+  const eta=opts.eta==null?0.99:opts.eta;
+  const mehrotra=opts.method!=="fixed";
+  const A=prob.A,b=prob.b,c=prob.c,n=c.length;
+  let {x,y,s}=initialPoint(A,b,kind==="qp"?c.map((v,i)=>v+dot(prob.Q[i],new Array(n).fill(0))):c);
+  if(kind==="qp"){ /* s 以 Qx+c 量級初始化，確保為正 */
+    const Qx=matVec(prob.Q,x);
+    s=x.map((_,i)=>Math.max(1,Math.abs(Qx[i]+c[i])));
+  }
+  const newton=(targetMu,corr)=>kind==="qp"
+    ?qpNewton(prob.Q,c,A,b,x,y,s,targetMu,corr)
+    :lpNewton(A,b,c,x,y,s,targetMu,corr);
+  const objective=()=>kind==="qp"
+    ?0.5*dot(x,matVec(prob.Q,x))+dot(c,x):dot(c,x);
+  const history=[];let status="maxiter";
+  for(let k=0;k<=maxIter;k++){
+    const mu=dot(x,s)/n;
+    const probe=newton(0,null);
+    const rbN=normInf(probe.rb),rcN=normInf(probe.rc);
+    history.push({k,x:x.slice(),y:y.slice(),s:s.slice(),mu,rb:rbN,rc:rcN,
+      obj:objective(),gap:dot(x,s),alphaP:null,alphaD:null,sigma:null});
+    if(rbN<tol&&rcN<tol&&mu<tol){status="optimal";break;}
+    if(k===maxIter)break;
+    let step,sigma;
+    if(mehrotra){
+      const aff=probe;
+      const apA=fractionToBoundary(x,aff.dx),adA=fractionToBoundary(s,aff.ds);
+      const muAff=x.reduce((sum,xi,i)=>sum+(xi+apA*aff.dx[i])*(s[i]+adA*aff.ds[i]),0)/n;
+      sigma=Math.pow(muAff/mu,3);
+      const corr=aff.dx.map((v,i)=>v*aff.ds[i]);
+      step=newton(sigma*mu,corr);
+    }else{
+      sigma=0.1;step=newton(sigma*mu,null);
+    }
+    const alphaP=Math.min(1,eta*fractionToBoundary(x,step.dx));
+    const alphaD=Math.min(1,eta*fractionToBoundary(s,step.ds));
+    history[history.length-1].alphaP=alphaP;
+    history[history.length-1].alphaD=alphaD;
+    history[history.length-1].sigma=sigma;
+    x=x.map((v,i)=>v+alphaP*step.dx[i]);
+    y=y.map((v,i)=>v+alphaD*step.dy[i]);
+    s=s.map((v,i)=>v+alphaD*step.ds[i]);
+  }
+  const last=history[history.length-1];
+  return {status,x,y,s,objective:objective(),history,iterations:history.length-1,
+    mu:last.mu,gap:last.gap,method:mehrotra?"mehrotra":"fixed"};
+}
+function solveLP(prob,opts){return interiorPoint("lp",prob,opts);}
+function solveQP(prob,opts){return interiorPoint("qp",prob,opts);}
+/* 中央路徑追蹤（LP）：逐 μ 中心化牛頓步，熱啟動 */
+function traceCentralPath(prob,mus){
+  const A=prob.A,b=prob.b,c=prob.c,n=c.length;
+  let {x,y,s}=initialPoint(A,b,c);
+  const pts=[];
+  for(const mu of mus){
+    for(let it=0;it<60;it++){
+      const step=lpNewton(A,b,c,x,y,s,mu,null);
+      const centErr=Math.max(...x.map((xi,i)=>Math.abs(xi*s[i]-mu)));
+      if(centErr<0.05*mu&&normInf(step.rb)<1e-9&&normInf(step.rc)<1e-9)break;
+      const ap=Math.min(1,0.99*fractionToBoundary(x,step.dx));
+      const ad=Math.min(1,0.99*fractionToBoundary(s,step.ds));
+      x=x.map((v,i)=>v+ap*step.dx[i]);
+      y=y.map((v,i)=>v+ad*step.dy[i]);
+      s=s.map((v,i)=>v+ad*step.ds[i]);
+    }
+    pts.push({mu,x:x.slice(),y:y.slice(),s:s.slice(),obj:dot(c,x)});
+  }
+  return pts;
+}
+const PRESETS=[
+ {id:"lp-production",kind:"lp",name:"LP 生產規劃（標準型含鬆弛）",
+  A:[[1,0,1,0,0],[0,2,0,1,0],[3,2,0,0,1]],b:[4,12,18],c:[-3,-5,0,0,0],
+  plot:{cons:[{a:[1,0],rel:"<=",rhs:4},{a:[0,2],rel:"<=",rhs:12},{a:[3,2],rel:"<=",rhs:18}],bound:8},
+  note:"min −3x₁−5x₂（即 max 3x₁+5x₂），最佳 (2,6)、目標 −36。x₃..x₅ 為鬆弛變數。"},
+ {id:"lp-diet",kind:"lp",name:"LP 營養問題（≥ 約束轉標準型）",
+  A:[[1,1,-1,0],[1,3,0,-1]],b:[4,6],c:[2,3,0,0],
+  plot:{cons:[{a:[1,1],rel:">=",rhs:4},{a:[1,3],rel:">=",rhs:6}],bound:8},
+  note:"min 2x₁+3x₂，x₁+x₂≥4、x₁+3x₂≥6，最佳 (3,1)、成本 9。"},
+ {id:"lp-transport",kind:"lp",name:"LP 運輸問題（2×2）",
+  A:[[1,1,0,0],[0,0,1,1],[1,0,1,0]],b:[30,20,25],c:[4,6,5,3],
+  plot:null,
+  note:"供應 (30,20)、需求 (25,25)，單位成本 [[4,6],[5,3]]，最佳成本 190（x₁₁=25,x₁₂=5,x₂₂=20）。"},
+ {id:"qp-projection",kind:"qp",name:"QP 投影：min ½‖x‖², x₁+x₂=1",
+  Q:[[1,0],[0,1]],c:[0,0],A:[[1,1]],b:[1],
+  plot:{cons:[{a:[1,1],rel:"=",rhs:1}],bound:1.6},
+  note:"原點投影到直線 x₁+x₂=1，最佳 (0.5,0.5)、目標 0.25。"},
+ {id:"qp-weighted",kind:"qp",name:"QP 加權：min ½(2x₁²+4x₂²)−2x₁−4x₂",
+  Q:[[2,0],[0,4]],c:[-2,-4],A:[[1,1]],b:[1],
+  plot:{cons:[{a:[1,1],rel:"=",rhs:1}],bound:1.6},
+  note:"x₁+x₂=1 下最佳 (1/3,2/3)、目標 −7/3 ≈ −2.333。"},
+ {id:"qp-portfolio",kind:"qp",name:"QP 投資組合（範例資料）",
+  Q:[[0.04,0.006,0.002],[0.006,0.09,0.012],[0.002,0.012,0.16]],c:[-0.08,-0.12,-0.18],
+  A:[[1,1,1]],b:[1],plot:null,
+  note:"min ½xᵀΣx − rᵀx，權重和 = 1、x≥0。範例共變異數與報酬，非投資建議。"},
+ {id:"custom",kind:"lp",name:"自訂 LP（下方欄位）",custom:true,
+  A:[[1,0,1,0,0],[0,2,0,1,0],[3,2,0,0,1]],b:[4,12,18],c:[-3,-5,0,0,0],plot:null,
+  note:"編輯 A、b、c 後按求解。A 須列滿秩，否則正規方程式奇異。"}
+];
+function parseCustomLP(aText,bText,cText){
+  const A=aText.split("\n").map(l=>l.trim()).filter(l=>l)
+    .map(l=>l.split(/[,\s]+/).filter(t=>t).map(Number));
+  const b=bText.split(/[,\s]+/).filter(t=>t).map(Number);
+  const c=cText.split(/[,\s]+/).filter(t=>t).map(Number);
+  if(!A.length||!c.length)throw new Error("A 與 c 不可為空");
+  if(A.some(r=>r.length!==c.length||r.some(v=>!isFinite(v))))throw new Error("A 每列長度須等於 c 長度");
+  if(b.length!==A.length||b.some(v=>!isFinite(v)))throw new Error("b 長度須等於 A 列數");
+  return {A,b,c};
+}
+/* 2D 可行域裁剪（繪圖用） */
+function feasiblePolygon(cons,bound){
+  let poly=[[0,0],[bound,0],[bound,bound],[0,bound]];
+  const clip=(poly,a,b,rhs)=>{
+    const out=[];
+    for(let i=0;i<poly.length;i++){
+      const cur=poly[i],nxt=poly[(i+1)%poly.length];
+      const dc=a*cur[0]+b*cur[1]-rhs,dn=a*nxt[0]+b*nxt[1]-rhs;
+      if(dc<=1e-9)out.push(cur);
+      if((dc<0&&dn>0)||(dc>0&&dn<0)){const t=dc/(dc-dn);
+        out.push([cur[0]+t*(nxt[0]-cur[0]),cur[1]+t*(nxt[1]-cur[1])]);}
+    }
+    return out;
+  };
+  for(const pl of cons){
+    if(pl.rel==="="){poly=clip(poly,pl.a[0],pl.a[1],pl.rhs);poly=clip(poly,-pl.a[0],-pl.a[1],-pl.rhs);}
+    else if(pl.rel==="<=")poly=clip(poly,pl.a[0],pl.a[1],pl.rhs);
+    else poly=clip(poly,-pl.a[0],-pl.a[1],-pl.rhs);
+    if(!poly.length)break;
+  }
+  return poly;
+}
+
+/* ============ UI ============ */
+const $=id=>document.getElementById(id);
+const state={result:null,preset:null,path:null,step:0,playing:false};
+function ctxOf(cv){try{return cv.getContext("2d");}catch(e){return null;}}
+function fmt(v){if(Math.abs(v)<5e-10)v=0;return (Math.round(v*10000)/10000).toString();}
+function fmtE(v){return v===0?"0":v.toExponential(1);}
+const sel=$("inPreset");
+PRESETS.forEach(p=>{const o=document.createElement("option");o.value=p.id;o.textContent=p.name;sel.appendChild(o);});
+function syncEta(){$("vEta").textContent=(+$("inEta").value).toFixed(3);}
+function currentProblem(){
+  const p=PRESETS.find(v=>v.id===sel.value)||PRESETS[0];
+  if(p.custom){
+    const prob=parseCustomLP($("inA").value,$("inB").value,$("inC").value);
+    return {preset:p,kind:"lp",prob};
+  }
+  return {preset:p,kind:p.kind,prob:p};
+}
+function solve(){
+  $("parseErr").textContent="";syncEta();
+  let ctx;
+  try{ctx=currentProblem();}catch(e){$("parseErr").textContent=e.message;return null;}
+  state.preset=ctx.preset;
+  $("presetNote").textContent=ctx.preset.note;
+  const opts={method:$("inMethod").value,eta:+$("inEta").value,tol:+$("inTol").value};
+  try{
+    state.result=ctx.kind==="qp"?solveQP(ctx.prob,opts):solveLP(ctx.prob,opts);
+  }catch(e){$("parseErr").textContent="求解失敗："+e.message+"（A 可能未列滿秩）";return null;}
+  /* 對照另一種 σ 策略的迭代次數 */
+  const altOpts=Object.assign({},opts,{method:opts.method==="mehrotra"?"fixed":"mehrotra"});
+  let alt=null;
+  try{alt=ctx.kind==="qp"?solveQP(ctx.prob,altOpts):solveLP(ctx.prob,altOpts);}catch(e){}
+  state.alt=alt;
+  /* 中央路徑（LP 且有 2D 投影時） */
+  state.path=null;
+  if(ctx.kind==="lp"&&ctx.preset.plot){
+    const mus=[];for(let e=1;e>=-6;e-=0.5)mus.push(Math.pow(10,e));
+    try{state.path=traceCentralPath(ctx.prob,mus);}catch(e){state.path=null;}
+  }
+  state.step=state.result.history.length-1;
+  const slider=$("inStep");slider.max=state.result.history.length-1;slider.value=state.step;
+  renderStats();renderStep();
+  return state.result;
+}
+function renderStats(){
+  const r=state.result;if(!r)return;
+  $("stStatus").innerHTML=r.status==="optimal"?'<span class="ok">收斂 ✓</span>':'<span class="bad">未收斂</span>';
+  $("stObj").textContent=fmt(r.objective);
+  $("stX").textContent="("+r.x.map(fmt).join(", ")+")";
+  $("stIter").textContent=r.iterations;
+  $("stMu").textContent=fmtE(r.mu);
+  $("stGap").textContent=fmtE(r.gap);
+  if(state.alt){
+    const mine=r.method==="mehrotra"?"Mehrotra":"固定 σ";
+    const other=r.method==="mehrotra"?"固定 σ":"Mehrotra";
+    $("compareNote").textContent="同一問題對照："+mine+" 用 "+r.iterations+" 次迭代，"+other+" 用 "+state.alt.iterations+" 次（相同容差與 η）。內點法迭代次數通常只隨 log(1/ε) 緩慢成長，與問題規模關係較弱。";
+  }
+}
+function renderStep(){
+  const r=state.result;if(!r)return;
+  state.step=Math.max(0,Math.min(state.step,r.history.length-1));
+  $("inStep").value=state.step;
+  $("stepLabel").textContent="迭代 "+state.step+" / "+(r.history.length-1);
+  let html="<tr><th>k</th><th>目標值</th><th>μ</th><th>σ</th><th>α 原始</th><th>α 對偶</th><th>‖Ax−b‖</th><th>‖殘差‖</th></tr>";
+  r.history.forEach((h,i)=>{
+    html+="<tr class='"+(i===state.step?"cur":"")+"'><td>"+h.k+"</td><td>"+fmt(h.obj)+"</td><td>"+fmtE(h.mu)+"</td><td>"+
+      (h.sigma==null?"—":fmt(h.sigma))+"</td><td>"+(h.alphaP==null?"—":fmt(h.alphaP))+"</td><td>"+
+      (h.alphaD==null?"—":fmt(h.alphaD))+"</td><td>"+fmtE(h.rb)+"</td><td>"+fmtE(h.rc)+"</td></tr>";
+  });
+  $("iterTable").innerHTML=html;
+  drawPath();drawMu();
+}
+function drawPath(){
+  const cv=$("cvPath"),ctx=ctxOf(cv);if(!ctx)return;
+  const W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  const p=state.preset,r=state.result;
+  if(!p||!p.plot||!r){
+    ctx.fillStyle="#93b8a4";ctx.font="13px system-ui";
+    ctx.fillText("此範例無 2D 投影（變數 > 2 或自訂問題）；請看 μ 收斂圖與迭代表。",16,30);
+    return;
+  }
+  const bound=p.plot.bound;
+  const X=v=>44+(W-64)*v/bound,Y=v=>H-40-(H-64)*v/bound;
+  ctx.strokeStyle="#1f4033";ctx.lineWidth=1;
+  for(let g=0;g<=4;g++){const v=bound*g/4;
+    ctx.beginPath();ctx.moveTo(X(v),Y(0));ctx.lineTo(X(v),Y(bound));ctx.stroke();
+    ctx.beginPath();ctx.moveTo(X(0),Y(v));ctx.lineTo(X(bound),Y(v));ctx.stroke();
+    ctx.fillStyle="#93b8a4";ctx.font="11px system-ui";
+    ctx.fillText(fmt(v),X(v)-6,H-24);ctx.fillText(fmt(v),14,Y(v)+4);
+  }
+  const poly=feasiblePolygon(p.plot.cons,bound);
+  if(poly.length>1){
+    ctx.beginPath();poly.forEach((pt,i)=>i?ctx.lineTo(X(pt[0]),Y(pt[1])):ctx.moveTo(X(pt[0]),Y(pt[1])));
+    ctx.closePath();ctx.fillStyle="rgba(52,211,153,.16)";ctx.fill();
+    ctx.strokeStyle="#34d399";ctx.lineWidth=2;ctx.stroke();
+  }
+  if(state.path&&state.path.length>1){
+    ctx.strokeStyle="#fbbf24";ctx.lineWidth=2;ctx.beginPath();
+    state.path.forEach((pt,i)=>i?ctx.lineTo(X(pt.x[0]),Y(pt.x[1])):ctx.moveTo(X(pt.x[0]),Y(pt.x[1])));
+    ctx.stroke();
+  }
+  const pts=r.history.map(h=>h.x);
+  ctx.strokeStyle="#34d399";ctx.lineWidth=1.5;ctx.beginPath();
+  pts.forEach((pt,i)=>i?ctx.lineTo(X(pt[0]),Y(pt[1])):ctx.moveTo(X(pt[0]),Y(pt[1])));
+  ctx.stroke();
+  pts.forEach((pt,i)=>{
+    ctx.beginPath();ctx.arc(X(pt[0]),Y(pt[1]),i===state.step?7:4,0,7);
+    ctx.fillStyle=i===state.step?"#fbbf24":"#34d399";ctx.fill();
+  });
+  const cur=r.history[state.step];
+  ctx.fillStyle="#93b8a4";ctx.font="12px system-ui";
+  ctx.fillText("x₁ →",W-48,H-24);ctx.fillText("x₂",8,20);
+  ctx.fillText("迭代 "+state.step+"：("+fmt(cur.x[0])+", "+fmt(cur.x[1])+")，μ="+fmtE(cur.mu),48,20);
+}
+function drawMu(){
+  const cv=$("cvMu"),ctx=ctxOf(cv);if(!ctx)return;
+  const W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  const r=state.result;if(!r)return;
+  const series=[
+    {data:r.history.map(h=>h.mu),color:"#fbbf24",label:"μ"},
+    {data:r.history.map(h=>Math.max(h.rb,1e-14)),color:"#34d399",label:"‖Ax−b‖"},
+    {data:r.history.map(h=>Math.max(h.rc,1e-14)),color:"#38bdf8",label:"對偶殘差"}
+  ];
+  let lo=Infinity,hi=-Infinity;
+  series.forEach(s=>s.data.forEach(v=>{const l=Math.log10(Math.max(v,1e-14));lo=Math.min(lo,l);hi=Math.max(hi,l);}));
+  lo=Math.floor(lo);hi=Math.ceil(hi);if(hi-lo<2)hi=lo+2;
+  const X=i=>44+(W-64)*(r.history.length<2?0:i/(r.history.length-1));
+  const Y=v=>16+(H-56)*(hi-Math.log10(Math.max(v,1e-14)))/(hi-lo);
+  ctx.strokeStyle="#1f4033";ctx.fillStyle="#93b8a4";ctx.font="11px system-ui";
+  for(let e=lo;e<=hi;e+=Math.max(1,Math.round((hi-lo)/5))){
+    const y=16+(H-56)*(hi-e)/(hi-lo);
+    ctx.beginPath();ctx.moveTo(44,y);ctx.lineTo(W-20,y);ctx.stroke();
+    ctx.fillText("1e"+e,6,y+4);
+  }
+  series.forEach((s,si)=>{
+    ctx.strokeStyle=s.color;ctx.lineWidth=2;ctx.beginPath();
+    s.data.forEach((v,i)=>i?ctx.lineTo(X(i),Y(v)):ctx.moveTo(X(i),Y(v)));
+    ctx.stroke();
+    ctx.fillStyle=s.color;ctx.fillText(s.label,54+si*110,16);
+  });
+  const cur=r.history[state.step];
+  ctx.beginPath();ctx.arc(X(state.step),Y(cur.mu),6,0,7);ctx.fillStyle="#fbbf24";ctx.fill();
+  ctx.fillStyle="#93b8a4";ctx.fillText("迭代 k →",W-80,H-10);
+}
+sel.addEventListener("change",()=>{
+  const p=PRESETS.find(v=>v.id===sel.value);
+  if(p&&p.custom){
+    $("inA").value=p.A.map(r=>r.join(", ")).join("\n");
+    $("inB").value=p.b.join(", ");$("inC").value=p.c.join(", ");
+  }
+  solve();
+});
+$("inMethod").addEventListener("change",solve);
+$("inTol").addEventListener("change",solve);
+$("inEta").addEventListener("input",syncEta);
+$("btnSolve").addEventListener("click",solve);
+$("btnPrev").addEventListener("click",()=>{state.step--;renderStep();});
+$("btnNext").addEventListener("click",()=>{state.step++;renderStep();});
+$("inStep").addEventListener("input",e=>{state.step=+e.target.value;renderStep();});
+$("btnPlay").addEventListener("click",()=>{
+  if(state.playing){state.playing=false;$("btnPlay").textContent="播放迭代";return;}
+  state.playing=true;$("btnPlay").textContent="暫停";state.step=0;renderStep();
+  const tick=()=>{if(!state.playing)return;
+    if(state.step<state.result.history.length-1){state.step++;renderStep();setTimeout(tick,650);}
+    else{state.playing=false;$("btnPlay").textContent="播放迭代";}};
+  setTimeout(tick,650);
+});
+$("inA").value=PRESETS[0].A.map(r=>r.join(", ")).join("\n");
+$("inB").value=PRESETS[0].b.join(", ");$("inC").value=PRESETS[0].c.join(", ");
+syncEta();solve();
+
+window.__app={linSolve,choleskySolve,initialPoint,lpNewton,qpNewton,solveLP,solveQP,
+  traceCentralPath,parseCustomLP,feasiblePolygon,fractionToBoundary,PRESETS,state,solve};
+</script>
+</body>
+</html>
